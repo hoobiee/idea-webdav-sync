@@ -79,12 +79,21 @@ public final class Snapshot {
         merged.putAll(local.filtered(scope).files);
         return new Snapshot(merged, scope.contains(SyncCategory.PLUGINS) ? local.plugins : plugins);
     }
-    public byte[] encode() throws IOException {
+    private SortedMap<String, byte[]> entries() {
         var all = new TreeMap<>(files);
         if (plugins != null) all.put("plugins.txt", plugins.getBytes(StandardCharsets.UTF_8));
+        return all;
+    }
+    private static byte[] manifest(Map<String, byte[]> all) throws IOException {
         StringBuilder manifest = new StringBuilder("IDEA-WEBDAV-1\n");
         for (var e : all.entrySet()) manifest.append(sha(e.getValue())).append(' ').append(e.getKey()).append('\n');
-        all.put("manifest.sha256", manifest.toString().getBytes(StandardCharsets.UTF_8));
+        return manifest.toString().getBytes(StandardCharsets.UTF_8);
+    }
+    /** Stable across ZIP timestamps. Call on a validated, scoped export. */
+    public String fingerprint() throws IOException { return sha(manifest(entries())); }
+    public byte[] encode() throws IOException {
+        var all = entries();
+        all.put("manifest.sha256", manifest(all));
         var out = new ByteArrayOutputStream();
         try (var zip = new ZipOutputStream(out)) {
             for (var e : all.entrySet()) { zip.putNextEntry(new ZipEntry(e.getKey())); zip.write(e.getValue()); zip.closeEntry(); }

@@ -14,12 +14,13 @@ public final class ConfigStore {
     }
     public Snapshot exportSnapshot(String plugins, Set<SyncCategory> scope) throws IOException {
         SyncCategory.requireSelection(scope);
+        if (!Files.isDirectory(configDir) || !Files.isReadable(configDir)) throw new IOException("Configuration directory unavailable");
         Map<String, byte[]> files = new TreeMap<>(); int total = 0;
         for (String root : Snapshot.ROOTS) {
             if (!scope.contains(Arrays.stream(SyncCategory.values()).filter(c -> c.root.equals(root)).findFirst().orElseThrow())) continue;
             Path dir = safeResolve(root);
             if (Files.isSymbolicLink(dir)) throw new IOException("Symbolic link refused: " + root);
-            if (!Files.exists(dir)) continue;
+            if (Files.notExists(dir)) continue;
             if (!Files.isDirectory(dir)) throw new IOException("Invalid configuration directory: " + root);
             try (Stream<Path> s = Files.walk(dir)) {
                 for (Path p : (Iterable<Path>) s::iterator) {
@@ -40,22 +41,26 @@ public final class ConfigStore {
         }
         return Snapshot.decode(new Snapshot(files, scope.contains(SyncCategory.PLUGINS) ? plugins : null).encode());
     }
-    public String previewDiff(Snapshot remote) throws IOException {
-        return previewDiff(remote, EnumSet.allOf(SyncCategory.class));
+    public record UploadPreview(String fingerprint, String changes) {
+        public boolean matches(Snapshot current) throws IOException {
+            return fingerprint.equals(current.fingerprint());
+        }
     }
-    public String previewDiff(Snapshot remote, Set<SyncCategory> scope) throws IOException {
-        remote = remote.filtered(scope);
-        Snapshot local = exportSnapshot("", scope);
+    public UploadPreview previewUpload(Snapshot remote, String plugins, Set<SyncCategory> scope) throws IOException {
+        Snapshot local = exportSnapshot(plugins, scope);
+        remote = remote == null ? new Snapshot(Map.of(), null) : remote.filtered(scope);
         Set<String> all = new TreeSet<>(local.files.keySet()); all.addAll(remote.files.keySet());
         StringBuilder sb = new StringBuilder();
         for (String p : all) {
             byte[] l = local.files.get(p), r = remote.files.get(p);
-            if (l == null) sb.append("+ ").append(p).append('\n');
-            else if (r == null) sb.append("- ").append(p).append('\n');
+            if (l == null) sb.append("- ").append(p).append('\n');
+            else if (r == null) sb.append("+ ").append(p).append('\n');
             else if (!Arrays.equals(l, r)) sb.append("~ ").append(p).append('\n');
         }
-        if (scope.contains(SyncCategory.PLUGINS)) sb.append("=== Remote plugin list (manual review only) ===\n").append(remote.plugins == null ? "(none)" : remote.plugins);
-        return sb.toString();
+        if (!Objects.equals(local.plugins, remote.plugins)) {
+            sb.append(remote.plugins == null ? "+ " : local.plugins == null ? "- " : "~ ").append("plugins.txt\n");
+        }
+        return new UploadPreview(local.fingerprint(), sb.toString());
     }
     public Path backupPath() throws IOException { return safeResolve("webdav-sync-backup.zip"); }
     public void applyWithBackup(Snapshot s) throws IOException {

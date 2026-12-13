@@ -44,7 +44,7 @@ class Settings : SimplePersistentStateComponent<Settings.State>(State()) {
 
 class SyncConfigurable : Configurable {
     private data class Connection(val url: String, val username: String, val password: String)
-    private data class Preview(val connection: Connection, val scope: Set<SyncCategory>, val remote: WebDavClient.RemoteState)
+    private data class Preview(val connection: Connection, val scope: Set<SyncCategory>, val remote: WebDavClient.RemoteState, val upload: ConfigStore.UploadPreview)
     private data class Outcome(val render: () -> String, val preview: Preview? = null)
     private val urlField = JTextField()
     private val userField = JTextField()
@@ -179,13 +179,23 @@ class SyncConfigurable : Configurable {
         val selected = requireScope() ?: return
         val c = connection()
         val configDir = PathManager.getConfigDir()
+        val pluginList = plugins(selected)
         invalidatePreview()
         runBg("正在读取云端配置", "Reading cloud settings") {
             val r = client.download(c.url, c.username, c.password)
-            val diff = if (r.exists()) ConfigStore(configDir).previewDiff(r.snapshot(), selected) else ""
-            Outcome({ if (!r.exists()) tr("云端还没有备份，可以上传本机已勾选的内容。", "No cloud backup yet. You can upload the selected local categories.")
-                else tr("已读取云端配置：\n", "Cloud settings loaded:\n") +
-                    if (chinese) diff.replace("=== Remote plugin list (manual review only) ===", "=== 云端插件清单（仅供查看） ===") else diff }, Preview(c, selected, r))
+            val upload = ConfigStore(configDir).previewUpload(r.snapshot(), pluginList, selected)
+            Outcome({ buildString {
+                if (!r.exists()) appendLine(tr("云端还没有备份。", "No cloud backup yet."))
+                if (upload.changes().isEmpty()) appendLine(tr("所选内容无差异。", "No differences in selected categories."))
+                else {
+                    appendLine(tr("上传将更改云端文件（+ 新增，~ 覆盖，- 删除）", "Upload changes in the cloud (+ add, ~ overwrite, - delete)"))
+                    append(upload.changes())
+                }
+                if (r.exists() && SyncCategory.PLUGINS in selected) {
+                    appendLine(tr("=== 云端插件清单（仅供查看） ===", "=== Remote plugin list (manual review only) ==="))
+                    append(r.snapshot().plugins ?: tr("（无）", "(none)"))
+                }
+            } }, Preview(c, selected, r, upload))
         }
     }
     private fun exportTarget(): java.nio.file.Path? {
@@ -226,6 +236,9 @@ class SyncConfigurable : Configurable {
         invalidatePreview()
         runBg("正在上传本机设置", "Uploading local settings") {
             val local = ConfigStore(configDir).exportSnapshot(pluginList, selected)
+            if (!p.upload.matches(local)) return@runBg Outcome({
+                tr("预览后本机设置已变化，未上传。请重新查看云端差异。", "Local settings changed since preview. Nothing uploaded. Preview cloud changes again.")
+            })
             val snap = (p.remote.snapshot() ?: Snapshot(emptyMap(), null)).replacing(local, selected)
             val etag = client.upload(c.url, c.username, c.password, snap, p.remote)
             Outcome({ tr("上传成功（版本 $etag）。云端未勾选内容已保留。下次上传前请重新查看差异。", "Upload successful (version $etag). Unselected cloud content was preserved. Preview again before the next upload.") })

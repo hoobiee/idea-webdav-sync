@@ -48,10 +48,40 @@ class ScopeTest {
         assertNull(Snapshot.decode(snapshot.encode()).plugins);
         assertThrows(IOException.class, () -> store.exportSnapshot("", only(SyncCategory.COLORS)));
         var remote = new Snapshot(Map.of("colors/cloud.xml", bytes("<scheme/>")), "cloud plugin");
-        String diff = store.previewDiff(remote, only(SyncCategory.KEYMAPS));
-        assertTrue(diff.contains("- keymaps/a.xml"));
+        String diff = store.previewUpload(remote, "", only(SyncCategory.KEYMAPS)).changes();
+        assertTrue(diff.contains("+ keymaps/a.xml"));
         assertFalse(diff.contains("colors/"));
         assertFalse(diff.contains("cloud plugin"));
+    }
+    @Test void previewTracksOnlySelectedContentAndCloudDeletes(@TempDir Path dir) throws Exception {
+        var store = new ConfigStore(dir);
+        var scope = only(SyncCategory.KEYMAPS);
+        Path keymaps = Files.createDirectory(dir.resolve("keymaps"));
+        Path file = Files.writeString(keymaps.resolve("a.xml"), "<new/>");
+        var remote = new Snapshot(Map.of("keymaps/a.xml", bytes("<old/>"), "keymaps/b.xml", bytes("<b/>")), "cloud");
+        var preview = store.previewUpload(remote, "", scope);
+        assertEquals("~ keymaps/a.xml\n- keymaps/b.xml\n", preview.changes());
+        Files.writeString(Files.createDirectory(dir.resolve("colors")).resolve("a.xml"), "<scheme/>");
+        assertTrue(preview.matches(store.exportSnapshot("ignored", scope)));
+        Files.writeString(file, "<mod/>");
+        assertFalse(preview.matches(store.exportSnapshot("", scope)));
+        Files.delete(file);
+        assertFalse(preview.matches(store.exportSnapshot("", scope)));
+        var first = store.previewUpload(null, "", scope);
+        Files.writeString(file, "<new/>");
+        assertFalse(first.matches(store.exportSnapshot("", scope)));
+        assertEquals("+ keymaps/a.xml\n", store.previewUpload(null, "", scope).changes());
+        assertThrows(IOException.class, () -> new ConfigStore(dir.resolve("missing")).previewUpload(remote, "", scope));
+    }
+    @Test void pluginListChangesInvalidatePreview(@TempDir Path dir) throws Exception {
+        var store = new ConfigStore(dir);
+        var scope = only(SyncCategory.PLUGINS);
+        var preview = store.previewUpload(null, "plugin.v1", scope);
+        assertEquals("+ plugins.txt\n", preview.changes());
+        assertFalse(preview.matches(store.exportSnapshot("plugin.v2", scope)));
+        var same = store.exportSnapshot("plugin.v1", scope);
+        assertTrue(preview.matches(same));
+        assertEquals("", store.previewUpload(same, "plugin.v1", scope).changes());
     }
     @Test void templateTextAndNewXmlSafety(@TempDir Path dir) throws Exception {
         String velocity = "#if (${NAME})\nclass ${NAME} { <not-xml & raw> }\n#end\n";
