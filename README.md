@@ -1,6 +1,13 @@
-# IDEA 个人设置 WebDAV 同步 0.2.0
+# IDEA 个人设置 WebDAV 同步 0.3.0
 
-面向 IntelliJ IDEA 2026.3（build 263 系列）。设置入口为 Settings / Preferences → Tools → Personal Settings WebDAV Sync。仓库 `dist/` 保留原版 0.2.0，以下新功能需从源码构建并安装 `build/distributions/idea-webdav-sync.zip`。
+面向 IntelliJ IDEA 2026.3（build 263 系列）。设置入口为 Settings / Preferences → Tools → Personal Settings WebDAV Sync。安装包为 `dist/idea-webdav-sync.zip`。
+
+## 0.3.0 变更
+
+- 新增可选的启动检测与定时上传，默认关闭，间隔 5–1440 分钟（默认 30）。
+- 用所选内容的 SHA-256 基准判断改动方向；云端变更、两端冲突、删除和 HTTP 412 均阻止自动写入。
+- 打开插件设置页时暂停后台检查，手动预览后本机改动也会阻止上传。
+- 上传预览按写入方向显示 `+` 新增、`~` 覆盖、`-` 删除。
 
 ## 自动同步（默认关闭）
 
