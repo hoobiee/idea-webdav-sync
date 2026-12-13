@@ -26,6 +26,9 @@ class Settings : SimplePersistentStateComponent<Settings.State>(State()) {
         var url by string("")
         var username by string("")
         var language by string("zh")
+        var autoSync by property(false)
+        var intervalMinutes by property(30)
+        var baseline by string(null)
         var categories by string(SyncCategory.serialize(java.util.EnumSet.allOf(SyncCategory::class.java)))
     }
     private fun attrs() = CredentialAttributes(generateServiceName("PersonalWebDavSync", "webdav"))
@@ -50,6 +53,8 @@ class SyncConfigurable : Configurable {
     private val userField = JTextField()
     private val passField = JPasswordField()
     private val language = JComboBox(arrayOf("简体中文", "English"))
+    private val autoSync = JCheckBox()
+    private val interval = JSpinner(SpinnerNumberModel(30, 5, 1440, 5))
     private val outArea = JTextArea(16, 72).apply { isEditable = false }
     private val client = WebDavClient()
     private val buttons = mutableListOf<JButton>()
@@ -97,13 +102,16 @@ class SyncConfigurable : Configurable {
     override fun getDisplayName() = tr("个人设置 WebDAV 同步", "Personal Settings WebDAV Sync")
     override fun createComponent(): JComponent {
         disposed = false
+        service<AutoSyncService>().edit(true)
         refreshers.clear(); buttons.clear(); checks.clear()
         fun label(zh: String, en: String) = JLabel().also { l -> refreshers.add { l.text = tr(zh, en) } }
-        val form = JPanel(GridLayout(4, 2, 6, 6)).apply {
+        refreshers.add { autoSync.text = tr("启动检测并定时上传（分钟）", "Check at startup and upload periodically (minutes)") }
+        val form = JPanel(GridLayout(5, 2, 6, 6)).apply {
             add(label("语言", "Language")); add(language)
             add(label("WebDAV 地址", "WebDAV URL")); add(urlField)
             add(label("账号", "Username")); add(userField)
             add(label("密码", "Password")); add(passField)
+            add(autoSync); add(interval)
         }
         val categories = JPanel(GridLayout(0, 3, 6, 6))
         SyncCategory.values().forEach { category ->
@@ -115,6 +123,7 @@ class SyncConfigurable : Configurable {
             }
             check.addActionListener {
                 if (!loading) {
+                    Settings.instance().state.baseline = null
                     Settings.instance().state.categories = SyncCategory.serialize(scope())
                     invalidatePreview()
                 }
@@ -140,7 +149,11 @@ class SyncConfigurable : Configurable {
         button("备份本机设置", "Back up local settings", "将已勾选内容保存为 ZIP", "Save selected local categories as a ZIP") { exportLocal() }
         val hint = label("勾选要同步的内容。插件清单仅供查看，不会安装插件。恢复需退出 IDE 后手动解压。", "Choose what to sync. The plugin list is for reference only. Exit the IDE before restoring files manually.")
         val top = JPanel(BorderLayout(6, 6)).apply {
-            add(form, BorderLayout.NORTH); add(categories, BorderLayout.CENTER); add(hint, BorderLayout.SOUTH)
+            add(form, BorderLayout.NORTH); add(categories, BorderLayout.CENTER)
+            add(JPanel(GridLayout(0, 1)).apply {
+                add(hint)
+                add(label("自动同步在关闭设置页后运行。首次差异、云端变更和删除需手动处理。", "Auto-sync runs after closing settings. Review initial differences, cloud changes and deletions manually."))
+            }, BorderLayout.SOUTH)
         }
         reset()
         return JPanel(BorderLayout(8, 8)).apply {
@@ -150,17 +163,32 @@ class SyncConfigurable : Configurable {
     override fun isModified(): Boolean {
         val c = connection()
         val s = Settings.instance()
-        return c.url != s.state.url.orEmpty() || c.username != s.state.username.orEmpty() || c.password != s.password
+        return autoSync.isSelected != s.state.autoSync || interval.value != s.state.intervalMinutes ||
+            c.url != s.state.url.orEmpty() || c.username != s.state.username.orEmpty() || c.password != s.password
     }
     override fun apply() {
         val c = connection()
         val s = Settings.instance()
+        if (autoSync.isSelected) {
+            try {
+                WebDavClient.dirUri(c.url)
+                SyncCategory.requireSelection(scope())
+            } catch (_: Exception) {
+                throw com.intellij.openapi.options.ConfigurationException(tr("请填写有效的 WebDAV 地址并选择同步内容。", "Enter a valid WebDAV URL and select categories."))
+            }
+        }
+        if (c.url != s.state.url.orEmpty() || c.username != s.state.username.orEmpty() || c.password != s.password ||
+            autoSync.isSelected != s.state.autoSync) s.state.baseline = null
         s.state.url = c.url; s.state.username = c.username; s.password = c.password
+        s.state.intervalMinutes = interval.value as Int
+        s.state.autoSync = autoSync.isSelected
     }
     override fun reset() {
         val s = Settings.instance()
         loading = true
         try {
+            autoSync.isSelected = s.state.autoSync
+            interval.value = s.state.intervalMinutes.coerceIn(5, 1440)
             language.selectedIndex = if (s.state.language == "en") 1 else 0
             val selected = SyncCategory.parse(s.state.categories.orEmpty())
             checks.forEach { (category, check) -> check.isSelected = selected.contains(category) }
@@ -170,7 +198,11 @@ class SyncConfigurable : Configurable {
             show { tr("先勾选同步内容，再查看云端差异。", "Choose categories, then preview cloud changes.") }
         } finally { loading = false }
     }
-    override fun disposeUIResources() { disposed = true; invalidatePreview() }
+    override fun disposeUIResources() {
+        disposed = true
+        invalidatePreview()
+        service<AutoSyncService>().edit(false)
+    }
     private fun previewFor(c: Connection, selected: Set<SyncCategory>) = lastPreview?.takeIf {
         it.connection == c && it.scope == selected
     }
@@ -258,7 +290,7 @@ class SyncConfigurable : Configurable {
         busy = value
         buttons.forEach { it.isEnabled = !value }
         checks.values.forEach { it.isEnabled = !value }
-        listOf(urlField, userField, passField).forEach { it.isEnabled = !value }
+        listOf(urlField, userField, passField, autoSync, interval).forEach { it.isEnabled = !value }
     }
     private fun failure(e: Exception): Outcome {
         // Exception messages from the platform may use the OS language. Show only our English core diagnostics.

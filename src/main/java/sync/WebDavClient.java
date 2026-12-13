@@ -11,6 +11,9 @@ import java.util.Base64;
 public final class WebDavClient {
     public static final String FILE = "idea-settings-snapshot.zip";
     public record RemoteState(boolean exists, String etag, Snapshot snapshot) {}
+    public static final class ConflictException extends IOException {
+        ConflictException() { super("Remote snapshot changed (HTTP 412); download and preview again"); }
+    }
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
     public static URI fileUri(String baseUrl) throws IOException {
         try {
@@ -71,7 +74,7 @@ public final class WebDavClient {
         if (expected.exists()) b.header("If-Match", strongEtag(expected.etag()));
         else b.header("If-None-Match", "*");
         var r = http.send(b.PUT(HttpRequest.BodyPublishers.ofByteArray(snap.encode())).build(), HttpResponse.BodyHandlers.discarding());
-        if (r.statusCode() == 412) throw new IOException("Remote snapshot changed (HTTP 412); download and preview again");
+        if (r.statusCode() == 412) throw new ConflictException();
         if (r.statusCode() != 200 && r.statusCode() != 201 && r.statusCode() != 204) throw new IOException("Upload failed HTTP " + r.statusCode());
         var head = http.send(req(url, user, pass).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.discarding());
         return strongEtag(head.headers().firstValue("ETag").orElse(r.headers().firstValue("ETag").orElse(null)));
